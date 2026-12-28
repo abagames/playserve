@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>playserve</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<aside id="side">
+  <header><strong id="root"></strong><span id="conn" hidden>Disconnected</span></header>
+  <input id="filter" type="search" placeholder="Filter by name / Enter: search text" aria-label="Filter by file name, press Enter to search file contents" autocomplete="off" spellcheck="false">
+  <div class="row">
+    <label title="Show only files changed since Git HEAD"><input id="only" type="checkbox"> Changed only <span id="count"></span></label>
+    <label title="When opening a folder, preview its index.html (or index.htm)"><input id="index" type="checkbox"> Show index</label>
+  </div>
+  <nav id="tree" aria-label="Files"></nav>
+</aside>
+<div id="split"></div>
+<main>
+  <header>
+    <span id="path"></span>
+    <div id="tabs" role="tablist">
+      <button role="tab" data-tab="preview">Preview</button>
+      <button role="tab" data-tab="edit">Edit</button>
+      <button role="tab" data-tab="diff">Diff</button>
+    </div>
+    <span class="grow"></span>
+    <span id="live">
+      <label title="Reload the preview automatically when files change"><input id="auto" type="checkbox"> Auto reload</label>
+      <button id="reload">Reload</button>
+      <a id="open" target="_blank" rel="noopener">New tab ↗</a>
+    </span>
+    <a id="download" hidden>Download</a>
+    <button id="find" title="Ctrl+F" hidden>Find / Replace</button>
+    <button id="save" title="Ctrl+S" disabled>Save</button>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <section id="preview">
+    <iframe id="frame" title="Preview" allow="autoplay; fullscreen; gamepad" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock allow-popups allow-downloads" hidden></iframe>
+    <div id="doc" hidden></div>
+  </section>
+  <section id="edit" hidden></section>
+  <section id="diff" hidden></section>
+</main>
+</body>
+</html>
