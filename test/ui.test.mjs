@@ -116,6 +116,46 @@ test('unsaved edits survive deletion of the file', async () => {
   await editorHas('mine');
 });
 
+test('an address or a link can name a folder and pass a query to its page', async () => {
+  const at = (hash) => until((h) => location.hash === h, hash);
+  await page.goto(`http://localhost:${PORT}/#q/?event=hard`);
+  await page.locator('main').getByText('does not exist').waitFor();
+  // The folder is opened once it appears.
+  await fs.mkdir(file('q'));
+  await fs.writeFile(file('q/index.html'), '<script>document.write("query=" + location.search + ";")</script>');
+  await fs.writeFile(file('q/main.js'), '// q');
+  await fs.writeFile(file('q/notes.md'), '[hard](./?event=hard) [easy](index.html?event=easy)');
+  await frameShows('query=?event=hard;');
+  await at('#q/index.html?event=hard');
+
+  // Looking at the code keeps the page as it was opened.
+  await page.locator('#tree [data-key="q/main.js"]').click();
+  await editor().waitFor();
+  await page.getByRole('tab', { name: 'Preview' }).click();
+  await frameShows('query=?event=hard;');
+
+  await page.locator('#tree [data-key="q/notes.md"]').click();
+  await page.getByRole('link', { name: 'easy' }).click();
+  await frameShows('query=?event=easy;');
+  await page.locator('#tree [data-key="q/notes.md"]').click();
+  await page.getByRole('link', { name: 'hard' }).click();
+  await frameShows('query=?event=hard;');
+
+  // Only the query differs; Back must return past a folder's address.
+  await page.evaluate(() => { location.hash = '#q/?event=`x y`'; });
+  await frameShows('query=?event=%60x%20y%60;');
+  // The preview frame adds history entries of its own, so this may take several steps.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 10 && location.hash !== '#q/notes.md'; i++) {
+      history.back();
+      await new Promise((ok) => { setTimeout(ok, 200); });
+    }
+  });
+  await at('#q/notes.md');
+  await page.locator('#doc a').first().waitFor();
+  await fs.rm(file('q'), { recursive: true });
+});
+
 const consolePanel = () => page.locator('#console');
 const frameShows = (text) => page.frameLocator('#frame').getByText(text).waitFor();
 test('a dev server started from the UI becomes the preview until it stops', async () => {

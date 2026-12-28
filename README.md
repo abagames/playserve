@@ -15,7 +15,7 @@ Open `http://localhost:4100/`. Previews are served from the next port (4101).
 
 - The server runs until stopped, so start it in the background. It is ready once it prints its URLs.
 - If the port is in use, it exits with code 1. Another playserve may be running there: leave it alone and pick another port. Each instance uses two, so go up in steps of 2 (`-p 4102`).
-- Link to a file with `http://localhost:4100/#path/to/index.html`, relative to the repository.
+- Link to a file with `http://localhost:4100/#path/to/index.html`, relative to the repository. A folder opens its index page, and a query is passed on to the page: `http://localhost:4100/#path/to/?level=2`.
 - Stop it with Ctrl+C or SIGTERM. SIGKILL leaves running scripts behind.
 
 ## Usage

@@ -45,6 +45,7 @@ let shownInEditor = null;
 let diffView = null;
 let frameUrl = null; // what the iframe shows
 let frameFile = null; // the repository file behind it, or null for a development server
+const queries = new Map(); // path -> the query it was last opened with, such as '?level=2'
 let server = null; // {id, dir, url}: the development server chosen as preview source
 let peek = false; // showing the selected file although a server is chosen
 let epoch = 0; // discards results of superseded async work
@@ -54,6 +55,15 @@ const isDirty = (b) => !!b?.state && !b.state.doc.eq(b.saved);
 const status = () => tree.status ?? {};
 /** The index page directly inside a directory ('' or 'a/b/'), if any. */
 const indexIn = (d) => [d + 'index.html', d + 'index.htm'].find((p) => fileSet.has(p));
+
+/** The file a path leads to: itself, or the page or README of a directory, if any. */
+function fileFor(p) {
+  const dir = p && p.replace(/\/*$/, '/');
+  return [p, indexIn(dir), `${dir}README.md`].find((x) => fileSet.has(x));
+}
+const queryOf = (p) => queries.get(p) ?? '';
+// As the browser would write it, so that it can be compared with location.hash.
+const hashFor = (p) => new URL(`#${encodePath(p)}${queryOf(p)}`, location.href).hash;
 
 // ---- editor ------------------------------------------------------------------
 const dark = matchMedia('(prefers-color-scheme: dark)').matches;
@@ -140,20 +150,19 @@ async function discard() {
 // ---- preview -------------------------------------------------------------------
 const md = new MarkdownIt({ html: true, linkify: true });
 const slug = (s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
-/** {path, hash} for repository-relative links, null for anything else. */
+/** {path, query, hash} for repository-relative links, null for anything else. */
 function resolveLink(from, href) {
   if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return null;
   try {
     const u = new URL(href, `http://x/${encodePath(from)}`);
-    return { path: decodeURIComponent(u.pathname.slice(1)), hash: decodeURIComponent(u.hash.slice(1)) };
+    return { path: decodeURIComponent(u.pathname.slice(1)), query: u.search, hash: decodeURIComponent(u.hash.slice(1)) };
   } catch { return null; }
 }
-async function followLink(from, { path, hash }) {
+async function followLink(from, { path, query, hash }) {
   if (path !== from) {
-    const dir = path.replace(/\/$/, '');
-    const target = [path, indexIn(dir && `${dir}/`), `${dir}/README.md`].find((x) => fileSet.has(x));
-    if (!target) { reveal(dir); return; }
-    await navigate(target, isMd(target) || isHtml(target) ? 'preview' : undefined);
+    const target = fileFor(path);
+    if (!target) { reveal(path.replace(/\/$/, '')); return; }
+    await navigate(target, isMd(target) || isHtml(target) ? 'preview' : undefined, query);
   }
   if (hash) document.getElementById(`h-${hash}`)?.scrollIntoView();
 }
@@ -177,7 +186,7 @@ function renderMarkdown(p, text) {
   for (const a of frag.querySelectorAll('a[href]')) {
     const r = resolveLink(p, a.getAttribute('href'));
     if (!r) { a.target = '_blank'; a.rel = 'noopener'; continue; }
-    a.href = '#' + encodePath(r.path);
+    a.href = '#' + encodePath(r.path) + r.query;
     a.addEventListener('click', (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
@@ -229,7 +238,7 @@ async function showPreview(p, my) {
   if (server && !peek) { openFrame(server.url, null); return; }
   const media = mediaTag(p);
   const page = fileSet.has(p) && !isMd(p) && !media && pageFor(p);
-  if (page) { openFrame(rawUrl(page), page); return; }
+  if (page) { openFrame(rawUrl(page) + queryOf(page), page); return; }
   let scroll = 0;
   if (!fileSet.has(p)) note($('doc'), 'This file does not exist');
   else if (isMd(p)) {
@@ -357,14 +366,15 @@ function reveal(dir) {
   hits = null;
   renderTree();
 }
-async function navigate(p, wanted) {
+async function navigate(p, wanted, query = '') {
   current = p;
+  queries.set(p, query);
   // Documents, and files the chosen server is not about, are shown themselves.
   peek = !!server && (isMd(p) || !!mediaTag(p) || !(server.dir === '' || p.startsWith(`${server.dir}/`)));
   // Documents and pages open for viewing, code for reading; a deleted file only has a diff.
   tab = !fileSet.has(p) && p in status() ? 'diff'
     : wanted ?? ($('only').checked ? 'diff' : isMd(p) || isHtml(p) || mediaTag(p) ? 'preview' : 'edit');
-  const hash = '#' + encodePath(p);
+  const hash = hashFor(p);
   if (location.hash !== hash) history.pushState(null, '', hash);
   expandTo(p.split('/').slice(0, -1));
   renderTree();
@@ -715,6 +725,8 @@ let queue = Promise.resolve();
 function onChange(changed) {
   queue = queue.then(async () => {
     await refreshTree();
+    // The address may name a folder that has only now appeared.
+    if (current && !fileSet.has(current) && fileFor(current)) await openHash();
     await Promise.all((changed ?? [...buffers.keys()]).map(syncBuffer));
     renderTree();
     if (!changed || changed.some((p) => /(^|\/)package\.json$/.test(p))) loadScripts(true);
@@ -770,8 +782,23 @@ addEventListener('keydown', (e) => {
   }
 });
 addEventListener('beforeunload', (e) => { if ([...buffers.values()].some(isDirty)) e.preventDefault(); });
-const fromHash = () => { try { return decodeURIComponent(location.hash.slice(1)); } catch { return ''; } };
-addEventListener('popstate', () => { const p = fromHash(); if (p && p !== current) navigate(p); });
+/** Open what the address names, as in #docs/game/?level=2. Returns false if it names nothing. */
+async function openHash() {
+  // A "?" in a file name is written %3F.
+  const [, raw, query] = /^#?([^?]*)(.*)$/.exec(location.hash);
+  let p;
+  try { p = decodeURIComponent(raw); } catch { return false; }
+  if (!p && !query) return false;
+  p = fileFor(p) ?? p;
+  if (!p) return false;
+  if (p === current && query === queryOf(p)) return true;
+  queries.set(p, query);
+  // Replace a directory's address by its file's: pushing would trap the Back button.
+  history.replaceState(null, '', hashFor(p));
+  await navigate(p, query && isHtml(p) ? 'preview' : undefined, query);
+  return true;
+}
+addEventListener('popstate', openHash);
 
 $('toggle').onclick = () => { if ($('console').hidden) openConsole(); else closeConsole(); };
 $('close').onclick = closeConsole;
@@ -798,8 +825,10 @@ $('hsplit').onpointerdown = (e) => {
 };
 
 await refreshTree();
-const first = fromHash() || (fileSet.has('README.md') ? 'README.md' : indexIn(''));
-if (first) await navigate(first); else { renderTree(); renderHeader(); loadScripts(); }
+if (!await openHash()) {
+  const first = fileSet.has('README.md') ? 'README.md' : indexIn('');
+  if (first) await navigate(first); else { renderTree(); renderHeader(); loadScripts(); }
+}
 
 let lost = false;
 const events = new EventSource('/api/events');
