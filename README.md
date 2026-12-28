@@ -1,42 +1,42 @@
 # playserve
 
-エージェント主体のブラウザゲーム開発向けの、軽量なローカルサーバ。
-ファイルツリー、HTML/Markdown/画像/動画のプレビュー、簡易エディタ、差分表示を備える。
+A lightweight local server for agent-driven browser game development.
+It provides a file tree, previews of HTML, Markdown, images, audio and video, a minimal editor, and a diff view.
 
 ```sh
-node server.mjs <リポジトリ> [-p 4100]
+node server.mjs <repository> [-p 4100]
 ```
 
-Node.js 20 以上で動く。ビルド済みの UI を同梱しているので `npm install` は不要。
+Requires Node.js 20 or later. The built UI is included, so `npm install` is not needed.
 
-`http://localhost:4100/` を開く。プレビューの配信には次の番号のポート（4101）を使う。
+Open `http://localhost:4100/`. Previews are served from the next port (4101).
 
-## 使い方
+## Usage
 
-- **Preview**: JS などを選んでいるときは、最寄りの上位フォルダの `index.html`（なければ `index.htm`）を表示する。ファイルが変わると「Reload (updated)」と出る。「Auto reload」をオンにすると自動で再読み込みする。
-- **Show index**: オン（初期値）なら、ツリーでフォルダを開いたときに直下の `index.html`（なければ `index.htm`）をプレビューに表示する。「Changed only」や名前での絞り込み中は働かない。
-- **Edit**: Ctrl+S で保存、Ctrl+F か「Find / Replace」ボタンで、開いているファイル内の検索・置換。編集中にディスク側が変わった場合は、上書きせずに警告する。
-- **Diff**: Git HEAD との差分を表示する。「Changed only」でツリーを変更ファイルに絞り込む。変更（M）と追加（A）の印は常に、削除（D）は「Changed only」のときだけ表示する。`.gitignore` 対象のファイル（`tmp/` など）と Git リポジトリ外では使えない。
-- **Download**: ヘッダの「Download」で、選んでいるファイルをディスク上の内容のままダウンロードする（未保存の編集は含まない）。
-- **Scripts**: 選んでいるファイルから見て最寄りの `package.json` のスクリプトを、サイドバーの下部から実行・停止する。lock ファイルに応じて npm / pnpm / yarn / bun を使う。playserve を終了すると、実行中のスクリプトも止まる。
-- **Console**: スクリプトの出力を画面下部に表示する。スクリプトを実行すると開き、「×」かヘッダの「Console」で閉じる（閉じてもスクリプトは動き続ける）。「Clear」は、終了済みのスクリプトなら一覧からも消す。
-- **開発サーバーの表示**: 出力に `http://localhost:5173/` のような URL が現れると、Preview の表示元に加わる。その画面で起動したサーバーには自動で切り替わる。`vite --open /dev.html` のように開くページを指定したスクリプトでは、そのページを表示する。
-- **検索**: 左上の欄は入力するとファイル名の絞り込み、Enter で全文検索。
+- **Preview**: For a JS file and the like, shows `index.html` (or `index.htm`) from the nearest folder at or above it. When files change, the button reads "Reload (updated)"; turn on "Auto reload" to reload automatically.
+- **Show index**: When on (the default), opening a folder in the tree previews the `index.html` (or `index.htm`) directly inside it. Has no effect while "Changed only" or a name filter is active.
+- **Edit**: Ctrl+S saves. Ctrl+F or the "Find / Replace" button searches and replaces within the open file. If the file changes on disk while you are editing, you get a warning and nothing is overwritten.
+- **Diff**: Shows the differences from Git HEAD. "Changed only" limits the tree to changed files. Modified (M) and added (A) marks are always shown, deleted (D) only with "Changed only". Not available for files ignored by `.gitignore` (such as `tmp/`) or outside a Git repository.
+- **Download**: "Download" in the header downloads the selected file as it is on disk, without unsaved edits.
+- **Scripts**: Run and stop the scripts of the `package.json` nearest to the selected file from the bottom of the sidebar. Uses npm, pnpm, yarn or bun depending on the lock file. Quitting playserve also stops running scripts.
+- **Console**: Shows script output at the bottom of the window. It opens when you run a script; close it with "×" or "Console" in the header (scripts keep running). "Clear" empties the output, and removes a finished script from the list.
+- **Development servers**: When a URL such as `http://localhost:5173/` appears in the output, it becomes available as a preview source. The preview switches automatically to a server started from the same window. If the script names a page to open, as in `vite --open /dev.html`, that page is shown.
+- **Search**: Type in the box at the top left to filter by file name; press Enter to search file contents.
 
-## 制限
+## Limitations
 
-- `.git` と `node_modules` はツリーに出さない。編集できるのは 2MB 以下の UTF-8 テキストのみ。
-- ファイルの新規作成・削除・改名、複数ファイルの一括置換、Git の書き込み操作はできない。
-- スクリプトへの引数の指定とキー入力はできない。Windows では実行できない（WSL では可）。
-- 編集 API とスクリプトの実行に認証はない。同じマシンの他のユーザーからも使えるため、共用のマシンでは動かさない。
-- 127.0.0.1 でのみ待ち受ける。ゲームは UI と別オリジンで動くため編集 API を呼べないが、対象リポジトリ内のファイルは（`.git` 以外）読める。
+- `.git` and `node_modules` are not shown in the tree. Only UTF-8 text files up to 2 MB can be edited.
+- Files cannot be created, deleted or renamed. There is no replace across files, and no Git write operations.
+- Scripts cannot be given arguments or keyboard input. They cannot be run on Windows (WSL works).
+- The edit API and script execution have no authentication. Other users of the same machine can reach them, so do not run playserve on a shared machine.
+- Listens on 127.0.0.1 only. Games run on a different origin from the UI, so they cannot call the edit API, but they can read the files in the repository (except `.git`).
 
-## 開発
+## Development
 
-`npm install` で開発用の依存を入れる。`src/app.js` を変更したら `npm run build` を実行し、生成された `public/app.js` と `public/THIRD-PARTY-LICENSES.txt` もコミットする。
+Run `npm install` to install the development dependencies. After changing `src/app.js`, run `npm run build` and commit the generated `public/app.js` and `public/THIRD-PARTY-LICENSES.txt` as well.
 
-サーバのテストは `npm test`、UI のテスト（ビルド後に Chromium で実行）は `npm run test:ui`。UI のテストには、初回だけ `npx playwright install chromium` が必要。
+`npm test` runs the server tests. `npm run test:ui` builds the UI and tests it in Chromium; run `npx playwright install chromium` once beforehand.
 
-## ライセンス
+## License
 
-[MIT](LICENSE)。`public/app.js` に含まれるライブラリのライセンスは [THIRD-PARTY-LICENSES.txt](public/THIRD-PARTY-LICENSES.txt) を参照。
+[MIT](LICENSE). For the licenses of the libraries included in `public/app.js`, see [THIRD-PARTY-LICENSES.txt](public/THIRD-PARTY-LICENSES.txt).
