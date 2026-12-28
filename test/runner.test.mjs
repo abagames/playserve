@@ -20,7 +20,7 @@ const api = async (method, name, params = {}, body, headers = {}) => {
 const start = (name, d = '') => api('POST', 'run', {}, { dir: d, name });
 const idOf = (name, d = '') => JSON.stringify([d, name]);
 const find = async (name, d) => (await api('GET', 'runs')).body.find((r) => r.id === idOf(name, d));
-const log = async (name) => (await api('GET', 'log', { id: idOf(name) })).body;
+const log = async (name) => (await api('GET', 'output', { id: idOf(name) })).body;
 async function until(fn, ms = 10000) {
   for (const end = Date.now() + ms; Date.now() < end;) {
     const v = await fn();
@@ -35,7 +35,7 @@ const up = (port) => fetch(`http://127.0.0.1:${port}/`).then(() => true, () => f
 const SERVER = `
 import http from 'node:http';
 const port = Number(process.argv[2]);
-if (process.argv[3]) process.on('SIGTERM', () => {});
+if (process.argv[3] === 'x') process.on('SIGTERM', () => {});
 http.createServer((q, s) => s.end('dev page')).listen(port, '127.0.0.1', () => {
   console.log('  Local:   \\x1b[36mhttp://localhost:\\x1b[1m' + port + '\\x1b[22m/base/\\x1b[39m');
   console.log('  again http://localhost:' + port + '/x.js:1:2, self http://localhost:${PORT}/');
@@ -50,7 +50,7 @@ test.before(async () => {
   await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({
     scripts: {
       ok: 'node -e "console.log(process.cwd()); console.error(1)"', bad: 'exit 3', big: 'node big.mjs',
-      dev: `node dev.mjs ${DEV}`, stubborn: `node dev.mjs ${DEV + 1} x`, '--version': 'echo no',
+      dev: `node dev.mjs ${DEV}`, page: `node dev.mjs ${DEV + 2} --open /dev.html`, stubborn: `node dev.mjs ${DEV + 1} x`, '--version': 'echo no',
     },
   }));
   await fs.writeFile(path.join(dir, 'game/package.json'), '{"scripts":{"build":"pwd"}}');
@@ -66,7 +66,7 @@ test.after(async () => {
 test('lists scripts of the nearest package.json that has any', async () => {
   const names = async (p) => { const { body } = await api('GET', 'scripts', { path: p }); return [body.dir, ...body.scripts.map((s) => s.name)]; };
   assert.deepEqual(await names('game/src/a.js'), ['game', 'build']);
-  assert.deepEqual(await names('a.js'), ['', 'ok', 'bad', 'big', 'dev', 'stubborn']);
+  assert.deepEqual(await names('a.js'), ['', 'ok', 'bad', 'big', 'dev', 'page', 'stubborn']);
   assert.match((await api('GET', 'scripts', { path: 'broken/a.js' })).body.error, /JSON/);
 });
 test('runs a script in its directory and reports how it ended', async () => {
@@ -75,13 +75,13 @@ test('runs a script in its directory and reports how it ended', async () => {
   const bad = await ended('bad');
   assert.deepEqual([bad.state, bad.code], ['failed', 3]);
   assert.ok((await log('ok')).text.includes(`${await fs.realpath(dir)}\n`));
-  await until(async () => (await api('GET', 'log', { id: idOf('build', 'game') })).body.text.includes(`${path.sep}game\n`));
+  await until(async () => (await api('GET', 'output', { id: idOf('build', 'game') })).body.text.includes(`${path.sep}game\n`));
 });
 test('runs nothing but known scripts, for the UI only', async () => {
   for (const [name, d] of [['nope'], ['--version'], ['toString'], ['ok', '..'], ['ok', '/']]) {
     assert.equal((await start(name, d)).status, 404, `${name} ${d}`);
   }
-  const before = (await api('GET', 'log', { id: idOf('ok') })).body.epoch;
+  const before = (await api('GET', 'output', { id: idOf('ok') })).body.epoch;
   for (const origin of [`http://localhost:${DEV}`, `http://127.0.0.1:${PORT + 1}`, 'null']) {
     assert.equal((await api('POST', 'run', {}, { dir: '', name: 'ok' }, { origin })).status, 403);
   }
@@ -98,6 +98,12 @@ test('finds the dev server address, and stopping ends the whole process tree', a
   assert.deepEqual([r.state, r.urls], ['stopped', []]);
   assert.equal(await up(DEV), false);
 });
+test('the page a script asks to open is the one offered', async () => {
+  await start('page');
+  assert.deepEqual((await until(async () => { const r = await find('page'); return r.urls.length && r; })).urls, [`http://localhost:${DEV + 2}/dev.html`]);
+  await api('POST', 'stop', {}, { id: idOf('page') });
+  await ended('page');
+});
 test('a script ignoring SIGTERM is killed', async () => {
   await start('stubborn');
   await until(() => up(DEV + 1));
@@ -112,7 +118,7 @@ test('long output keeps its tail and can be read incrementally', async () => {
   assert.ok(all.from > 0 && all.text.length <= 500_000);
   assert.match(all.text, /^line \d+ \u3042\n/);
   assert.match(all.text, /line 59999 \u3042\n/);
-  const rest = (await api('GET', 'log', { id: idOf('big'), epoch: all.epoch, from: all.end - 5 })).body;
+  const rest = (await api('GET', 'output', { id: idOf('big'), epoch: all.epoch, from: all.end - 5 })).body;
   assert.equal(rest.text, all.text.slice(-5));
   await api('POST', 'clear', {}, { id: idOf('big') });
   assert.equal(await find('big'), undefined);

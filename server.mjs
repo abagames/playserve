@@ -214,7 +214,7 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
     try { scripts = await scriptsIn(dir); } catch { throw new HttpError(422, 'package.json is not valid JSON'); }
     if (!scripts?.has(name)) throw new HttpError(404, 'no such script');
     const cwd = dir ? await resolvePath(dir) : root;
-    const started = runner.start({ dir, name, cwd, manager: managerFor(dir) });
+    const started = runner.start({ dir, name, command: scripts.get(name), cwd, manager: managerFor(dir) });
     if (!started) throw new HttpError(409, 'already running');
     return started;
   }
@@ -305,7 +305,7 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
       case 'GET /api/search': return search(url.searchParams.get('q'));
       case 'GET /api/scripts': return scriptsFor(p);
       case 'GET /api/runs': return runner.list();
-      case 'GET /api/log': {
+      case 'GET /api/output': { // not "log?id=": ad blockers' lists (EasyPrivacy) block that
         const q = url.searchParams;
         return known(runner.log(q.get('id'), Number(q.get('epoch')), Number(q.get('from'))));
       }
@@ -345,11 +345,14 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
   }
 
   const rawOrigins = `http://127.0.0.1:${port + 1} http://localhost:${port + 1}`;
+  const LOCAL = 'http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*';
   const csp = [
-    "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "connect-src 'self'",
-    'img-src * data:', `media-src ${rawOrigins}`, 
+    "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+    // Other local ports: the UI checks that a development server is reachable before showing it.
+    `connect-src 'self' ${LOCAL}`,
+    'img-src * data:', `media-src ${rawOrigins}`,
     // Development servers started from the UI may listen on any port.
-    'frame-src http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*',
+    `frame-src ${LOCAL}`,
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join('; ');
   const ui = http.createServer(guard(hostsFor(port), async (req, res, url) => {

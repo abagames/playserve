@@ -7,13 +7,18 @@ const ANSI = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\^_=
 const PARTIAL = /(?:\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]{0,500}\x1b?)?|\r)$/;
 const LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+[^\s"'<>`]*/g;
 
+/** The page in "vite --open /dev.html"; servers announce only their root. */
+const openPath = (command) => /\s--open[= ]["']?(\/[^\s"';&|]*|[^\s"';&|]+\.html?)/.exec(command)?.[1];
+
 export const runId = (dir, name) => JSON.stringify([dir, name]);
 
 /** emit(event, data): 'run' when a run changes, 'log' when it has more output. */
 export function createRunner({ emit, ownPorts }) {
   const runs = new Map();
-  const view = ({ id, dir, name, state, code, urls }) => ({ id, dir, name, state, code, urls });
-  const changed = (run) => emit('run', view(run));
+  // Lets the UI ignore a view that arrives after a newer one; keeps growing across restarts.
+  let revs = Date.now();
+  const view = ({ id, dir, name, state, code, urls, rev }) => ({ id, dir, name, state, code, urls, rev });
+  const changed = (run) => { run.rev = ++revs; emit('run', view(run)); };
 
   function findUrls(run, text) {
     const lines = (run.line + text).split('\n');
@@ -28,6 +33,10 @@ export function createRunner({ emit, ownPorts }) {
         if (/^(0\.0\.0\.0|\[::1?\])$/.test(url.hostname)) url.hostname = 'localhost';
         if (ownPorts.includes(Number(url.port)) || run.urls.length >= 5) continue;
         if (run.urls.some((u) => new URL(u).origin === url.origin)) continue;
+        if (!run.urls.length && run.page) {
+          const page = new URL(run.page, url);
+          if (page.origin === url.origin) url = page;
+        }
         run.urls.push(url.href);
         found = true;
       }
@@ -63,7 +72,7 @@ export function createRunner({ emit, ownPorts }) {
 
   return {
     list: () => [...runs.values()].map(view),
-    start({ dir, name, cwd, manager }) {
+    start({ dir, name, command, cwd, manager }) {
       const id = runId(dir, name);
       const old = runs.get(id);
       if (old && !old.finished) return null;
@@ -72,7 +81,7 @@ export function createRunner({ emit, ownPorts }) {
       const child = spawn(manager, ['run', name], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       const run = {
         id, dir, name, child, state: 'running', code: null, urls: [], finished: false,
-        epoch: (old?.epoch ?? 0) + 1, log: '', end: 0, line: '', ping: null,
+        epoch: (old?.epoch ?? 0) + 1, log: '', end: 0, line: '', ping: null, page: openPath(command),
       };
       run.done = new Promise((resolve) => {
         const finish = (code, signal) => {

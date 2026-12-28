@@ -161,3 +161,37 @@ test('the console opens, closes, and marks failures; output survives a reload', 
   await button('Clear').click();
   await page.locator('#runs button', { hasText: 'fail' }).waitFor({ state: 'detached' });
 });
+
+test('output appears even if the start is announced after the request returns', async () => {
+  await page.addInitScript(() => {
+    const add = EventSource.prototype.addEventListener;
+    EventSource.prototype.addEventListener = function (type, fn) { add.call(this, type, (e) => setTimeout(fn, 500, e)); };
+  });
+  await openFile('game/main.js');
+  await button('Run fail').click();
+  await page.locator('#log').getByText('exited with code 2').waitFor();
+  await page.locator('#toggle').getByText('✗2').waitFor();
+});
+test('the preview waits until the browser can reach the dev server', async () => {
+  // Under WSL a new port takes about a second to become reachable from Windows.
+  let from = 0;
+  await page.route(`http://localhost:${DEV}/**`, (route) => {
+    from ||= Date.now() + 1000;
+    return Date.now() < from ? route.abort('connectionrefused') : route.continue();
+  });
+  await page.goto(`http://localhost:${PORT}/#game/index.html`);
+  await button('Run dev').click();
+  await frameShows('dev page');
+  await button('Stop dev').click();
+  await frameShows('static page');
+});
+
+test('the console works with an ad blocker, and says so when output cannot be loaded', async () => {
+  await page.route(/\/log\?id=/, (route) => route.abort('blockedbyclient')); // a rule in EasyPrivacy
+  await openFile('game/main.js');
+  await button('Run fail').click();
+  await page.locator('#log').getByText('exited with code 2').waitFor();
+  await page.route('**/api/output?*', (route) => route.abort('blockedbyclient'));
+  await button('Run fail').click();
+  await page.locator('#log').getByText('Could not load the output').waitFor();
+});

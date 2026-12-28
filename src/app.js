@@ -520,7 +520,7 @@ async function startScript(dir, name) {
   mine.add(id);
   runError = null;
   try {
-    await api('POST', 'run', {}, { dir, name });
+    applyRun(await api('POST', 'run', {}, { dir, name })); // may arrive before its event
     openConsole(id);
   } catch (e) {
     runError = `Could not run ${name}: ${e.message}`;
@@ -604,9 +604,14 @@ async function pullLog() {
     const box = $('log');
     // Start over now and then, so a chatty script does not grow the page without limit.
     const have = box.textContent.length > 1_000_000 ? { epoch: 0, end: 0 } : log;
-    const r = await api('GET', 'log', { id, epoch: have.epoch, from: have.end }).catch(() => null);
+    let failure = null;
+    const r = await api('GET', 'output', { id, epoch: have.epoch, from: have.end }).catch((e) => { failure = e; });
     if (id !== shownRun) { pullAgain = true; continue; }
-    if (!r) break;
+    if (!r) {
+      box.replaceChildren(`Could not load the output: ${failure.message}`);
+      log = { epoch: 0, end: 0 };
+      break;
+    }
     const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
     if (r.epoch !== have.epoch || r.from !== have.end) box.replaceChildren(r.text); else if (r.text) box.append(r.text);
     log = { epoch: r.epoch, end: r.end };
@@ -614,8 +619,23 @@ async function pullLog() {
   } while (pullAgain);
   pulling = false;
 }
+/** Under WSL a new port takes about a second to become reachable from a browser on Windows. */
+async function reachable(url) {
+  for (const end = Date.now() + 10000; Date.now() < end;) {
+    try { await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(3000) }); return; } catch { /* not yet */ }
+    await new Promise((ok) => { setTimeout(ok, 200); });
+  }
+}
+async function previewServer({ id, dir, urls: [url] }) {
+  await reachable(url);
+  if (!runs.get(id)?.urls.includes(url)) return; // ended meanwhile
+  server = { id, dir, url };
+  peek = false;
+  if (tab === 'preview') show(); else renderHeader();
+}
 function applyRun(r) {
   const before = runs.get(r.id);
+  if (before?.rev > r.rev) return;
   if (r.gone) runs.delete(r.id); else runs.set(r.id, r);
   if (r.gone && r.id === shownRun) {
     shownRun = null;
@@ -628,11 +648,7 @@ function applyRun(r) {
     peek = false;
     moved = true;
   }
-  if (mine.has(r.id) && r.urls?.length && !before?.urls.length) {
-    server = { id: r.id, dir: r.dir, url: r.urls[0] };
-    peek = false;
-    moved = true;
-  }
+  if (mine.has(r.id) && r.urls?.length && !before?.urls.length) previewServer(r);
   renderScripts();
   renderConsole();
   if (moved && tab === 'preview') show(); else renderHeader();
