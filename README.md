@@ -28,4 +28,10 @@ Node.js 20 以上で動く。ビルド済みの UI を同梱しているので `
 
 ## 開発
 
-`npm install` で開発用の依存を入れる。`src/app.js` を変更したら `npm run build` を実行し、生成された `public/app.js` もコミットする。サーバのテストは `npm test`。
+`npm install` で開発用の依存を入れる。`src/app.js` を変更したら `npm run build` を実行し、生成された `public/app.js` と `public/THIRD-PARTY-LICENSES.txt` もコミットする。
+
+サーバのテストは `npm test`、UI のテスト（ビルド後に Chromium で実行）は `npm run test:ui`。UI のテストには、初回だけ `npx playwright install chromium` が必要。
+
+## ライセンス
+
+[MIT](LICENSE)。`public/app.js` に含まれるライブラリのライセンスは [THIRD-PARTY-LICENSES.txt](public/THIRD-PARTY-LICENSES.txt) を参照。

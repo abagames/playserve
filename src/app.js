@@ -279,7 +279,7 @@ function renderHeader() {
   const b = buffers.get(current);
   const dirty = isDirty(b);
   $('path').textContent = (current ?? '') + (dirty ? ' ●' : '');
-  document.title = `${dirty ? '● ' : ''}${current ? current.split('/').slice(-2).join('/') : 'lsrv'} - ${tree.name ?? ''}`;
+  document.title = `${dirty ? '● ' : ''}${current ? current.split('/').slice(-2).join('/') : 'playserve'} - ${tree.name ?? ''}`;
   for (const t of $('tabs').children) t.setAttribute('aria-selected', t.dataset.tab === tab);
   for (const id of ['preview', 'edit', 'diff']) $(id).hidden = id !== tab;
   $('save').disabled = !dirty;

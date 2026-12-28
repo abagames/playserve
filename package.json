@@ -2,16 +2,18 @@
   "name": "playserve",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Live server for agent-driven browser game development, with file tree, preview, minimal editor and diff",
   "bin": {
     "playserve": "server.mjs"
   },
   "scripts": {
-    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2022 --outfile=public/app.js",
+    "build": "node build.mjs",
     "prepare": "npm run build",
     "start": "node server.mjs",
-    "test": "node --test test/server.test.mjs"
+    "test": "node --test test/server.test.mjs",
+    "test:ui": "npm run build && node --test test/ui.test.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -32,6 +34,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.5.1",
     "esbuild": "^0.28.2",
-    "markdown-it": "^15.0.3"
+    "markdown-it": "^15.0.3",
+    "playwright": "~1.63.0"
   }
 }
