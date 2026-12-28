@@ -11,6 +11,13 @@ Requires Node.js 20 or later. The built UI is included, so `npm install` is not 
 
 Open `http://localhost:4100/`. Previews are served from the next port (4101).
 
+### Starting it from an agent or script
+
+- The server runs until stopped, so start it in the background. It is ready once it prints its URLs.
+- If the port is in use, it exits with code 1. Another playserve may be running there: leave it alone and pick another port. Each instance uses two, so go up in steps of 2 (`-p 4102`).
+- Link to a file with `http://localhost:4100/#path/to/index.html`, relative to the repository.
+- Stop it with Ctrl+C or SIGTERM. SIGKILL leaves running scripts behind.
+
 ## Usage
 
 - **Preview**: For a JS file and the like, shows `index.html` (or `index.htm`) from the nearest folder at or above it. When files change, the button reads "Reload (updated)"; turn on "Auto reload" to reload automatically.
