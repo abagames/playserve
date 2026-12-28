@@ -43,7 +43,10 @@ const buffers = new Map(); // path -> {state, saved: Text, hash, external: 'chan
 let editor = null;
 let shownInEditor = null;
 let diffView = null;
-let frameFile = null;
+let frameUrl = null; // what the iframe shows
+let frameFile = null; // the repository file behind it, or null for a development server
+let server = null; // {id, dir, url}: the development server chosen as preview source
+let peek = false; // showing the selected file although a server is chosen
 let epoch = 0; // discards results of superseded async work
 
 const rawUrl = (p) => `http://${location.hostname}:${tree.previewPort}/${encodePath(p)}`;
@@ -201,7 +204,13 @@ function setStale(on) {
 }
 function reloadFrame() {
   setStale(false);
-  $('frame').src = rawUrl(frameFile);
+  $('frame').src = frameUrl;
+}
+function openFrame(url, file) {
+  // Keep a running game alive when only the selected source file changed.
+  if (frameUrl !== url) { frameUrl = url; frameFile = file; reloadFrame(); }
+  $('frame').hidden = false;
+  $('doc').hidden = true;
 }
 function note(box, text) {
   const el = document.createElement('p');
@@ -212,20 +221,15 @@ function note(box, text) {
 }
 function showDoc() {
   // Leaving the game for a document: unload it so its sound stops.
-  if (frameFile) { $('frame').src = 'about:blank'; frameFile = null; setStale(false); }
+  if (frameUrl) { $('frame').src = 'about:blank'; frameUrl = frameFile = null; setStale(false); }
   $('frame').hidden = true;
   $('doc').hidden = false;
 }
 async function showPreview(p, my) {
+  if (server && !peek) { openFrame(server.url, null); return; }
   const media = mediaTag(p);
   const page = fileSet.has(p) && !isMd(p) && !media && pageFor(p);
-  if (page) {
-    // Keep a running game alive when only the selected source file changed.
-    if (frameFile !== page) { frameFile = page; reloadFrame(); }
-    $('frame').hidden = false;
-    $('doc').hidden = true;
-    return;
-  }
+  if (page) { openFrame(rawUrl(page), page); return; }
   let scroll = 0;
   if (!fileSet.has(p)) note($('doc'), 'This file does not exist');
   else if (isMd(p)) {
@@ -286,8 +290,12 @@ function renderHeader() {
   // Elsewhere the button appears only when there is something to save (e.g. previewing unsaved Markdown).
   $('save').hidden = !dirty && !(tab === 'edit' && b?.state);
   $('find').hidden = !canFind();
-  $('live').hidden = tab !== 'preview' || !frameFile;
-  if (frameFile) $('open').href = rawUrl(frameFile);
+  renderSource();
+  $('live').hidden = tab !== 'preview' || (!frameUrl && $('source').hidden);
+  for (const id of ['reload', 'open', 'autolabel']) $(id).hidden = !frameUrl;
+  if (frameUrl) $('open').href = frameUrl;
+  // Development servers update the page themselves.
+  $('auto').disabled = !frameFile;
   $('download').hidden = !fileSet.has(current);
   if (fileSet.has(current)) {
     $('download').href = `${rawUrl(current)}?download`;
@@ -318,7 +326,7 @@ function renderHeader() {
 async function show() {
   const my = ++epoch;
   const p = current;
-  if (!p) { renderHeader(); return; }
+  if (!p && !(tab === 'preview' && server && !peek)) { renderHeader(); return; }
   try {
     if (tab === 'preview') await showPreview(p, my);
     else if (tab === 'diff') await showDiff(p, my);
@@ -351,6 +359,8 @@ function reveal(dir) {
 }
 async function navigate(p, wanted) {
   current = p;
+  // Documents, and files the chosen server is not about, are shown themselves.
+  peek = !!server && (isMd(p) || !!mediaTag(p) || !(server.dir === '' || p.startsWith(`${server.dir}/`)));
   // Documents and pages open for viewing, code for reading; a deleted file only has a diff.
   tab = !fileSet.has(p) && p in status() ? 'diff'
     : wanted ?? ($('only').checked ? 'diff' : isMd(p) || isHtml(p) || mediaTag(p) ? 'preview' : 'edit');
@@ -359,6 +369,7 @@ async function navigate(p, wanted) {
   expandTo(p.split('/').slice(0, -1));
   renderTree();
   $('tree').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  loadScripts();
   await show();
 }
 
@@ -469,6 +480,187 @@ async function gotoLine(p, line) {
   editor.focus();
 }
 
+// ---- scripts and console -------------------------------------------------------------------
+const runs = new Map(); // id -> {id, dir, name, state, code, urls}
+const mine = new Set(); // ids started from this window: their server becomes the preview
+let scripts = { dir: '', scripts: [] };
+let scriptsAt = null; // directory `scripts` was loaded for
+let runError = null;
+let shownRun = null; // id
+let log = { epoch: 0, end: 0 }; // how much of shownRun's output is in #log
+const MARK = { running: '●', stopping: '●', ok: '✓', failed: '✗', stopped: '■' };
+const isLive = (r) => r?.state === 'running' || r?.state === 'stopping';
+const idOf = (dir, name) => JSON.stringify([dir, name]); // as in runner.mjs
+
+function el(tag, props, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+const markOf = (r) => el('span', { className: r.state, title: r.state }, MARK[r.state] + (r.state === 'failed' && r.code !== null ? r.code : ''));
+/** Rebuild a list of buttons without dropping keyboard focus; buttons are matched by data-key. */
+function refill(box, children) {
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  box.replaceChildren(...children);
+  if (focused) [...box.querySelectorAll('button')].find((b) => b.dataset.key === focused)?.focus({ preventScroll: true });
+}
+
+async function loadScripts(force = false) {
+  const at = dirOf(current ?? '');
+  if (at === scriptsAt && !force) return;
+  scriptsAt = at;
+  const found = await api('GET', 'scripts', { path: current ?? '' }).catch((e) => ({ dir: '', scripts: [], error: e.message }));
+  if (scriptsAt !== at) return;
+  scripts = found;
+  runError = null;
+  renderScripts();
+}
+async function startScript(dir, name) {
+  const id = idOf(dir, name);
+  mine.add(id);
+  runError = null;
+  try {
+    await api('POST', 'run', {}, { dir, name });
+    openConsole(id);
+  } catch (e) {
+    runError = `Could not run ${name}: ${e.message}`;
+    renderScripts();
+  }
+}
+const command = (name, id) => api('POST', name, {}, { id }).catch((e) => { if (e.status !== 404) console.error(e); });
+
+function scriptRow(dir, name, title, label = name) {
+  const id = idOf(dir, name);
+  const r = runs.get(id);
+  const main = el('button', {
+    className: 'name', title, onclick: () => (runs.has(id) ? openConsole(id) : startScript(dir, name)),
+  }, label);
+  if (r) main.append(' ', markOf(r));
+  const url = r?.urls[0];
+  if (url) main.append(` :${new URL(url).port}`);
+  const act = isLive(r)
+    ? el('button', { title: `Stop ${name}`, ariaLabel: `Stop ${name}`, disabled: r.state === 'stopping', onclick: () => command('stop', id) }, '■')
+    : el('button', { title: `Run ${name}`, ariaLabel: `Run ${name}`, onclick: () => startScript(dir, name) }, '▶');
+  main.dataset.key = `name ${id}`;
+  act.dataset.key = `act ${id}`;
+  return el('div', { className: 'script' }, main, act);
+}
+function renderScripts() {
+  const rows = scripts.scripts.map((s) => scriptRow(scripts.dir, s.name, s.command));
+  // Whatever still runs elsewhere stays in reach.
+  for (const r of runs.values()) {
+    if (isLive(r) && !(r.dir === scripts.dir && scripts.scripts.some((s) => s.name === r.name))) {
+      rows.push(scriptRow(r.dir, r.name, r.dir, `${r.dir || tree.name}: ${r.name}`));
+    }
+  }
+  const notes = [scripts.error, runError].filter(Boolean).map(para);
+  $('scripts').hidden = !rows.length && !notes.length;
+  refill($('scripts'), [para(`Scripts (${scripts.dir || tree.name})`), ...notes, ...rows]);
+}
+function renderConsole() {
+  const all = [...runs.values()];
+  const shown = !$('console').hidden;
+  const b = $('toggle');
+  b.hidden = !all.length && !shown;
+  b.setAttribute('aria-expanded', shown);
+  b.replaceChildren('Console');
+  const mark = all.find((r) => r.state === 'failed') ?? all.find(isLive);
+  if (mark) b.append(' ', markOf(mark));
+  if (!shown) return;
+  refill($('runs'), all.map((r) => {
+    const t = el('button', { role: 'tab', title: r.dir || tree.name, onclick: () => openConsole(r.id) }, markOf(r), ` ${r.name}`);
+    if (all.some((o) => o !== r && o.name === r.name)) t.append(` (${r.dir || tree.name})`);
+    t.setAttribute('aria-selected', r.id === shownRun);
+    t.dataset.key = r.id;
+    return t;
+  }));
+  $('stop').disabled = runs.get(shownRun)?.state !== 'running';
+  $('clear').disabled = !runs.has(shownRun);
+}
+function openConsole(id = shownRun) {
+  if (!runs.has(id)) id = [...runs.keys()].at(-1) ?? null;
+  if (id !== shownRun) {
+    shownRun = id;
+    log = { epoch: 0, end: 0 };
+    $('log').replaceChildren();
+  }
+  $('console').hidden = false;
+  renderConsole();
+  pullLog();
+}
+function closeConsole() {
+  $('console').hidden = true;
+  renderConsole();
+}
+let pulling = false;
+let pullAgain = false;
+async function pullLog() {
+  if (pulling) { pullAgain = true; return; }
+  pulling = true;
+  do {
+    pullAgain = false;
+    const id = shownRun;
+    if (!id || $('console').hidden) break;
+    const box = $('log');
+    // Start over now and then, so a chatty script does not grow the page without limit.
+    const have = box.textContent.length > 1_000_000 ? { epoch: 0, end: 0 } : log;
+    const r = await api('GET', 'log', { id, epoch: have.epoch, from: have.end }).catch(() => null);
+    if (id !== shownRun) { pullAgain = true; continue; }
+    if (!r) break;
+    const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    if (r.epoch !== have.epoch || r.from !== have.end) box.replaceChildren(r.text); else if (r.text) box.append(r.text);
+    log = { epoch: r.epoch, end: r.end };
+    if (follow) box.scrollTop = box.scrollHeight;
+  } while (pullAgain);
+  pulling = false;
+}
+function applyRun(r) {
+  const before = runs.get(r.id);
+  if (r.gone) runs.delete(r.id); else runs.set(r.id, r);
+  if (r.gone && r.id === shownRun) {
+    shownRun = null;
+    $('log').replaceChildren();
+    if (runs.size) { if (!$('console').hidden) openConsole(); } else $('console').hidden = true;
+  }
+  let moved = false;
+  if (server?.id === r.id && !r.urls?.includes(server.url)) {
+    server = null;
+    peek = false;
+    moved = true;
+  }
+  if (mine.has(r.id) && r.urls?.length && !before?.urls.length) {
+    server = { id: r.id, dir: r.dir, url: r.urls[0] };
+    peek = false;
+    moved = true;
+  }
+  renderScripts();
+  renderConsole();
+  if (moved && tab === 'preview') show(); else renderHeader();
+}
+async function loadRuns() {
+  const list = await api('GET', 'runs');
+  for (const id of [...runs.keys()]) if (!list.some((r) => r.id === id)) applyRun({ id, gone: true });
+  list.forEach(applyRun);
+  pullLog();
+}
+function renderSource() {
+  const box = $('source');
+  const options = [...runs.values()].flatMap((r) => r.urls.map((url) => ({ id: r.id, dir: r.dir, url, name: r.name })));
+  box.hidden = !options.length;
+  const key = JSON.stringify(options);
+  if (box.dataset.key !== key) { // rebuilding would close an open menu
+    box.dataset.key = key;
+    box.replaceChildren(new Option('Files', ''), ...options.map((o) => new Option(`${o.name} ${new URL(o.url).host}`, o.url)));
+  }
+  box.value = server && !peek ? server.url : '';
+  box.onchange = () => {
+    const o = options.find((x) => x.url === box.value);
+    server = o ? { id: o.id, dir: o.dir, url: o.url } : null;
+    peek = false;
+    show();
+  };
+}
+
 // ---- external changes ---------------------------------------------------------------------
 async function refreshTree() {
   tree = await api('GET', 'tree');
@@ -509,6 +701,7 @@ function onChange(changed) {
     await refreshTree();
     await Promise.all((changed ?? [...buffers.keys()]).map(syncBuffer));
     renderTree();
+    if (!changed || changed.some((p) => /(^|\/)package\.json$/.test(p))) loadScripts(true);
     if (frameFile && changed?.some((p) => p.startsWith(dirOf(frameFile)) && !isMd(p))) {
       if ($('auto').checked) reloadFrame(); else setStale(true);
     }
@@ -564,6 +757,11 @@ addEventListener('beforeunload', (e) => { if ([...buffers.values()].some(isDirty
 const fromHash = () => { try { return decodeURIComponent(location.hash.slice(1)); } catch { return ''; } };
 addEventListener('popstate', () => { const p = fromHash(); if (p && p !== current) navigate(p); });
 
+$('toggle').onclick = () => { if ($('console').hidden) openConsole(); else closeConsole(); };
+$('close').onclick = closeConsole;
+$('stop').onclick = () => command('stop', shownRun);
+$('clear').onclick = () => command('clear', shownRun);
+
 $('side').style.width = localStorage.getItem('side') ?? '';
 $('split').onpointerdown = (e) => {
   $('split').setPointerCapture(e.pointerId);
@@ -573,13 +771,24 @@ $('split').onpointerdown = (e) => {
     localStorage.setItem('side', $('side').style.width);
   };
 };
+$('console').style.height = localStorage.getItem('console') ?? '';
+$('hsplit').onpointerdown = (e) => {
+  $('hsplit').setPointerCapture(e.pointerId);
+  $('hsplit').onpointermove = (m) => { $('console').style.height = `${Math.max(80, innerHeight - m.clientY)}px`; };
+  $('hsplit').onlostpointercapture = () => {
+    $('hsplit').onpointermove = null;
+    localStorage.setItem('console', $('console').style.height);
+  };
+};
 
 await refreshTree();
 const first = fromHash() || (fileSet.has('README.md') ? 'README.md' : indexIn(''));
-if (first) await navigate(first); else { renderTree(); renderHeader(); }
+if (first) await navigate(first); else { renderTree(); renderHeader(); loadScripts(); }
 
 let lost = false;
 const events = new EventSource('/api/events');
 events.onmessage = (e) => onChange(JSON.parse(e.data).changed);
+events.addEventListener('run', (e) => applyRun(JSON.parse(e.data)));
+events.addEventListener('log', (e) => { if (JSON.parse(e.data).id === shownRun) pullLog(); });
 events.onerror = () => { lost = true; $('conn').hidden = false; };
-events.onopen = () => { $('conn').hidden = true; if (lost) { lost = false; onChange(null); } };
+events.onopen = () => { $('conn').hidden = true; loadRuns().catch((e) => console.error(e)); if (lost) { lost = false; onChange(null); } };

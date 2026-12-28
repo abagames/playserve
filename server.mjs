@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { createRunner } from './runner.mjs';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
@@ -146,8 +147,8 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
   let polling = null;
   let lastHead = '';
   let restMs = pollMs;
-  function broadcast(msg) {
-    for (const res of clients) res.write(`data: ${JSON.stringify(msg)}\n\n`);
+  function broadcast(msg, event = 'message') {
+    for (const res of clients) res.write(`event: ${event}\ndata: ${JSON.stringify(msg)}\n\n`);
   }
   async function pollOnce() {
     const next = await scan();
@@ -173,6 +174,51 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
       schedule();
     }, restMs);
   }
+
+  // ---- package.json scripts --------------------------------------------------
+  const runner = createRunner({ emit: (event, data) => broadcast(data, event), ownPorts: [port, port + 1] });
+  const LOCKS = {
+    'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm',
+  };
+  const parentOf = (dir) => dir.slice(0, Math.max(0, dir.lastIndexOf('/')));
+  /** Runnable scripts of one directory, or null without a package.json. Throws on broken JSON. */
+  async function scriptsIn(dir) {
+    let buf;
+    try { ({ buf } = await readRegular(dir ? `${dir}/package.json` : 'package.json')); } catch (e) {
+      if (e instanceof HttpError) return null;
+      throw e;
+    }
+    const scripts = JSON.parse(buf?.toString('utf8').replace(/^\uFEFF/, '') ?? 'null')?.scripts;
+    // A leading "-" would reach the package manager as an option.
+    return new Map(Object.entries(scripts ?? {}).filter(([k, v]) => typeof v === 'string' && k && !k.startsWith('-')));
+  }
+  /** Scripts of the nearest package.json above a file that has any. */
+  async function scriptsFor(file) {
+    for (let dir = parentOf(file ?? ''); ; dir = parentOf(dir)) {
+      let found;
+      try { found = await scriptsIn(dir); } catch { return { dir, scripts: [], error: 'package.json is not valid JSON' }; }
+      if (found?.size) return { dir, scripts: [...found].map(([name, command]) => ({ name, command })) };
+      if (!dir) return { dir, scripts: [] };
+    }
+  }
+  function managerFor(dir) {
+    for (; ; dir = parentOf(dir)) {
+      for (const [lock, manager] of Object.entries(LOCKS)) if (fs.existsSync(path.join(root, dir, lock))) return manager;
+      if (!dir) return 'npm';
+    }
+  }
+  async function run({ dir, name }) {
+    if (process.platform === 'win32') throw new HttpError(501, 'running scripts is not supported on Windows; use WSL');
+    if (typeof dir !== 'string' || typeof name !== 'string') throw new HttpError(400, 'bad body');
+    let scripts;
+    try { scripts = await scriptsIn(dir); } catch { throw new HttpError(422, 'package.json is not valid JSON'); }
+    if (!scripts?.has(name)) throw new HttpError(404, 'no such script');
+    const cwd = dir ? await resolvePath(dir) : root;
+    const started = runner.start({ dir, name, cwd, manager: managerFor(dir) });
+    if (!started) throw new HttpError(409, 'already running');
+    return started;
+  }
+  const known = (ok) => { if (!ok) throw new HttpError(404, 'no such run'); return ok; };
 
   // ---- API --------------------------------------------------------------------
   const writing = new Map(); // serialize saves per file so check-then-write is not interleaved
@@ -257,6 +303,15 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
       }
       case 'GET /api/base': return base(p);
       case 'GET /api/search': return search(url.searchParams.get('q'));
+      case 'GET /api/scripts': return scriptsFor(p);
+      case 'GET /api/runs': return runner.list();
+      case 'GET /api/log': {
+        const q = url.searchParams;
+        return known(runner.log(q.get('id'), Number(q.get('epoch')), Number(q.get('from'))));
+      }
+      case 'POST /api/run': return run(await readBody(req));
+      case 'POST /api/stop': return { ok: known(runner.stop((await readBody(req)).id)) };
+      case 'POST /api/clear': return { ok: known(runner.clear((await readBody(req)).id)) };
       case 'GET /api/events':
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
         res.write('retry: 1000\n\n');
@@ -292,7 +347,9 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
   const rawOrigins = `http://127.0.0.1:${port + 1} http://localhost:${port + 1}`;
   const csp = [
     "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "connect-src 'self'",
-    'img-src * data:', `media-src ${rawOrigins}`, `frame-src ${rawOrigins}`,
+    'img-src * data:', `media-src ${rawOrigins}`, 
+    // Development servers started from the UI may listen on any port.
+    'frame-src http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*',
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join('; ');
   const ui = http.createServer(guard(hostsFor(port), async (req, res, url) => {
@@ -360,10 +417,13 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
   try { await listen(raw, port + 1); } catch (e) { ui.close(); throw e; }
   return {
     url: `http://localhost:${port}/`, root,
+    /** Resolves when the scripts it started have ended. */
     close() {
       clearTimeout(timer);
       for (const s of [ui, raw]) { s.close(); s.closeAllConnections(); }
+      return runner.close();
     },
+    killNow: runner.killNow,
   };
 }
 
@@ -380,6 +440,16 @@ if (process.argv[1] && await fsp.realpath(process.argv[1]).catch(() => '') === f
       throw new Error(`invalid port: ${values.port}`);
     } else {
       const app = await createApp({ root: positionals[0] ?? '.', port });
+      // Scripts have their own process groups, so Ctrl+C in the terminal does not reach them.
+      let closing = false;
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        process.on(signal, () => {
+          if (closing) process.exit(1);
+          closing = true;
+          app.close().finally(() => process.exit(0));
+        });
+      }
+      process.on('exit', app.killNow);
       console.log(`playserve  ${app.root}\n  UI       ${app.url}\n  preview  http://localhost:${port + 1}/`);
     }
   } catch (e) {

@@ -17,6 +17,7 @@
     <label title="When opening a folder, preview its index.html (or index.htm)"><input id="index" type="checkbox"> Show index</label>
   </div>
   <nav id="tree" aria-label="Files"></nav>
+  <div id="scripts" role="group" aria-label="Scripts" hidden></div>
 </aside>
 <div id="split"></div>
 <main>
@@ -29,13 +30,15 @@
     </div>
     <span class="grow"></span>
     <span id="live">
-      <label title="Reload the preview automatically when files change"><input id="auto" type="checkbox"> Auto reload</label>
+      <select id="source" aria-label="Preview source" title="What the preview shows" hidden></select>
+      <label id="autolabel" title="Reload the preview automatically when files change"><input id="auto" type="checkbox"> Auto reload</label>
       <button id="reload">Reload</button>
       <a id="open" target="_blank" rel="noopener">New tab ↗</a>
     </span>
     <a id="download" hidden>Download</a>
     <button id="find" title="Ctrl+F" hidden>Find / Replace</button>
     <button id="save" title="Ctrl+S" disabled>Save</button>
+    <button id="toggle" aria-expanded="false" aria-controls="console" hidden>Console</button>
   </header>
   <div id="notice" role="status" hidden></div>
   <section id="preview">
@@ -44,6 +47,17 @@
   </section>
   <section id="edit" hidden></section>
   <section id="diff" hidden></section>
+  <div id="console" hidden>
+    <div id="hsplit"></div>
+    <header>
+      <div id="runs" role="tablist" aria-label="Script output"></div>
+      <span class="grow"></span>
+      <button id="stop">Stop</button>
+      <button id="clear">Clear</button>
+      <button id="close" aria-label="Close console" title="Close (scripts keep running)">×</button>
+    </header>
+    <pre id="log" tabindex="0"></pre>
+  </div>
 </main>
 </body>
 </html>

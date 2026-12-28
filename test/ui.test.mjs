@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 import { createApp } from '../server.mjs';
 
 const PORT = 43130;
+const DEV = 43135;
 let dir, app, browser, page, errors;
 const file = (p) => path.join(dir, p);
 const read = (p) => fs.readFile(file(p), 'utf8');
@@ -32,12 +33,20 @@ async function edit(text) {
 
 test.before(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'playserve-ui-'));
+  await fs.mkdir(file('game'));
+  await fs.writeFile(file('game/main.js'), '// game');
+  await fs.writeFile(file('game/index.html'), 'static page');
+  await fs.writeFile(file('game/README.md'), '# About');
+  await fs.writeFile(file('game/dev.mjs'), `import http from 'node:http';
+    http.createServer((q, s) => { s.setHeader('content-type', 'text/html'); s.end('dev page'); })
+      .listen(${DEV}, '127.0.0.1', () => console.log('Local: http://localhost:${DEV}/'));`);
+  await fs.writeFile(file('game/package.json'), JSON.stringify({ scripts: { dev: 'node dev.mjs', fail: 'echo oops; exit 2' } }));
   app = await createApp({ root: dir, port: PORT, pollMs: 50 });
   browser = await chromium.launch();
 });
 test.after(async () => {
   await browser?.close();
-  app?.close();
+  await app?.close();
   await fs.rm(dir, { recursive: true });
 });
 test.beforeEach(async () => {
@@ -105,4 +114,50 @@ test('unsaved edits survive deletion of the file', async () => {
   await fs.rm(file('a.txt'));
   await notice().getByText('deleted while you were editing').waitFor();
   await editorHas('mine');
+});
+
+const consolePanel = () => page.locator('#console');
+const frameShows = (text) => page.frameLocator('#frame').getByText(text).waitFor();
+test('a dev server started from the UI becomes the preview until it stops', async () => {
+  await page.goto(`http://localhost:${PORT}/#game/index.html`);
+  await frameShows('static page');
+  assert.equal(await consolePanel().isVisible(), false);
+  await button('Run dev').click();
+  await frameShows('dev page');
+  await page.locator('#log').getByText(`http://localhost:${DEV}/`).waitFor();
+  assert.equal(await page.locator('#auto').isDisabled(), true);
+
+  // A document is shown itself; going back to code returns to the server.
+  await page.locator('#tree [data-key="game/README.md"]').click();
+  await page.locator('#doc h1').getByText('About').waitFor();
+  await page.locator('#tree [data-key="game/main.js"]').click();
+  await page.getByRole('tab', { name: 'Preview' }).click();
+  await frameShows('dev page');
+  await page.locator('#source').selectOption({ label: 'Files' });
+  await frameShows('static page');
+  await page.locator('#source').selectOption({ index: 1 });
+  await frameShows('dev page');
+
+  await button('Close console').click();
+  assert.equal(await consolePanel().isVisible(), false);
+  await frameShows('dev page');
+  await button('Stop dev').click();
+  await frameShows('static page');
+  assert.equal(await page.locator('#source').isVisible(), false);
+});
+test('the console opens, closes, and marks failures; output survives a reload', async () => {
+  await openFile('game/main.js');
+  await button('Run fail').click();
+  await page.locator('#log').getByText('exited with code 2').waitFor();
+  await page.locator('#toggle').getByText('✗2').waitFor();
+  await page.locator('#toggle').click();
+  assert.equal(await consolePanel().isVisible(), false);
+  await page.reload();
+  await page.locator('#toggle').getByText('✗2').waitFor();
+  assert.equal(await consolePanel().isVisible(), false);
+  await page.locator('#scripts .name', { hasText: 'fail' }).click();
+  await page.locator('#log').getByText('oops', { exact: false }).first().waitFor();
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await button('Clear').click();
+  await page.locator('#runs button', { hasText: 'fail' }).waitFor({ state: 'detached' });
 });
