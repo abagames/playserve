@@ -37,6 +37,7 @@ Open `http://localhost:4100/`. Previews are served from the next port (4101).
 - Scripts cannot be given arguments or keyboard input. They cannot be run on Windows (WSL works).
 - The edit API and script execution have no authentication. Other users of the same machine can reach them, so do not run playserve on a shared machine.
 - Listens on 127.0.0.1 only. Games run on a different origin from the UI, so they cannot call the edit API, but they can read the files in the repository (except `.git`).
+- Only open repositories you trust: a previewed page can read files such as `.env` and send them elsewhere.
 
 ## Development
 
