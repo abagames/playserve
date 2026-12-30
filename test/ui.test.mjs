@@ -82,6 +82,38 @@ test('an unedited file follows changes on disk', async () => {
   await editorHas('theirs');
   assert.equal(await notice().isVisible(), false);
 });
+test('a hidden page disconnects, and catches up when it is shown again', async () => {
+  const setHidden = (on) => page.evaluate((v) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: v });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, on);
+  let connections = 0;
+  let closed = 0;
+  const isEvents = (r) => r.url().includes('/api/events');
+  page.on('request', (r) => { if (isEvents(r)) connections++; });
+  page.on('requestfailed', (r) => { if (isEvents(r)) closed++; });
+  await page.clock.install();
+  await page.goto(`http://localhost:${PORT}/#game/index.html`);
+  await frameShows('static page');
+  // A short look elsewhere changes nothing.
+  await setHidden(true);
+  await page.clock.runFor(5000);
+  await setHidden(false);
+  await page.clock.runFor(20000);
+  assert.deepEqual([connections, closed], [1, 0]);
+
+  await setHidden(true);
+  const gone = page.waitForEvent('requestfailed', isEvents);
+  await page.clock.runFor(11000);
+  await gone;
+  await fs.writeFile(file('game/main.js'), '// changed');
+  await new Promise((ok) => { setTimeout(ok, 300); });
+  assert.equal(await page.locator('#reload').textContent(), 'Reload');
+  await setHidden(false);
+  await page.locator('#reload').getByText('Reload (updated)').waitFor();
+  assert.equal(connections, 2);
+  assert.equal(await page.locator('#conn').isVisible(), false);
+});
 test('a conflict keeps both versions until the user overwrites', async () => {
   await openFile('a.txt');
   await edit('mine');

@@ -21,6 +21,7 @@ Open `http://localhost:4100/`. Previews are served from the next port (4101).
 ## Usage
 
 - **Preview**: For a JS file and the like, shows `index.html` (or `index.htm`) from the nearest folder at or above it. When files change, the button reads "Reload (updated)"; turn on "Auto reload" to reload automatically.
+- **Watching for changes**: Files are checked about every second, or every 3 seconds after 30 seconds without a change. Checking stops when no playserve window is open or all have been hidden for about 10 seconds; a window catches up when it is shown again.
 - **Show index**: When on (the default), opening a folder in the tree previews the `index.html` (or `index.htm`) directly inside it. Has no effect while "Changed only" or a name filter is active.
 - **Edit**: Ctrl+S saves. Ctrl+F or the "Find / Replace" button searches and replaces within the open file. If the file changes on disk while you are editing, you get a warning and nothing is overwritten.
 - **Diff**: Shows the differences from Git HEAD. "Changed only" limits the tree to changed files. Modified (M) and added (A) marks are always shown, deleted (D) only with "Changed only". Not available for files ignored by `.gitignore` (such as `tmp/`) or outside a Git repository.

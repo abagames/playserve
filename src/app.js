@@ -830,10 +830,35 @@ if (!await openHash()) {
   if (first) await navigate(first); else { renderTree(); renderHeader(); loadScripts(); }
 }
 
-let lost = false;
-const events = new EventSource('/api/events');
-events.onmessage = (e) => onChange(JSON.parse(e.data).changed);
-events.addEventListener('run', (e) => applyRun(JSON.parse(e.data)));
-events.addEventListener('log', (e) => { if (JSON.parse(e.data).id === shownRun) pullLog(); });
-events.onerror = () => { lost = true; $('conn').hidden = false; };
-events.onopen = () => { $('conn').hidden = true; loadRuns().catch((e) => console.error(e)); if (lost) { lost = false; onChange(null); } };
+const HIDE_GRACE = 10_000;
+let rev = tree.rev; // the last change this page was told about
+let events = null;
+let hiding = null;
+function connect() {
+  events = new EventSource(`/api/events?since=${rev}`);
+  events.onmessage = (e) => {
+    const { changed, rev: now } = JSON.parse(e.data);
+    rev = now;
+    onChange(changed);
+  };
+  events.addEventListener('run', (e) => applyRun(JSON.parse(e.data)));
+  events.addEventListener('log', (e) => { if (JSON.parse(e.data).id === shownRun) pullLog(); });
+  // Connect anew rather than let the browser retry: its address would name an old change.
+  events.onerror = () => {
+    $('conn').hidden = false;
+    disconnect();
+    setTimeout(follow, 1000);
+  };
+  events.onopen = () => { $('conn').hidden = true; loadRuns().catch((e) => console.error(e)); };
+}
+function disconnect() {
+  events?.close();
+  events = null;
+}
+/** The server watches the files only while a page is connected, so stay connected only while visible. */
+function follow() {
+  clearTimeout(hiding);
+  if (!document.hidden) { if (!events) connect(); } else if (events) hiding = setTimeout(disconnect, HIDE_GRACE);
+}
+document.addEventListener('visibilitychange', follow);
+follow();

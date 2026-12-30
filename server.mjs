@@ -17,6 +17,8 @@ const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const MAX_TEXT = 2 * 1024 * 1024;
 const MAX_FILES = 20000;
 const MAX_HITS = 500;
+const CALM_AFTER = 30; // without a change for this many poll intervals,
+const CALM_REST = 3; // rest this many of them between polls
 
 const MIME = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8',
@@ -143,10 +145,15 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
 
   // ---- change events --------------------------------------------------------
   const clients = new Set();
-  let timer = null;
+  let timer = null; // the next scheduled poll
+  let watching = false;
   let polling = null;
   let lastHead = '';
-  let restMs = pollMs;
+  let activeAt = 0; // when something last changed, or someone started to look
+  // Changes are numbered so that a returning page can ask what it missed; keeps growing across restarts.
+  let rev = Date.now();
+  let oldest = rev; // changes up to this one are no longer known individually
+  const changedAt = new Map(); // path -> rev of its last change
   function broadcast(msg, event = 'message') {
     for (const res of clients) res.write(`event: ${event}\ndata: ${JSON.stringify(msg)}\n\n`);
   }
@@ -160,19 +167,40 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
     const head = await headId();
     const headMoved = head !== lastHead;
     lastHead = head;
-    if (changed.length || headMoved) broadcast({ changed });
+    if (!changed.length && !headMoved) return;
+    activeAt = performance.now();
+    rev++;
+    for (const p of changed) changedAt.set(p, rev);
+    if (changedAt.size > 2 * MAX_FILES) { changedAt.clear(); oldest = rev; }
+    broadcast({ changed, rev });
   }
   const poll = () => (polling ??= pollOnce().catch((e) => console.error(e)).finally(() => { polling = null; }));
-  function schedule() {
-    if (timer || !clients.size) return;
-    // Rest at least 4x as long as the last poll took, so huge trees or a busy machine slow it down.
-    timer = setTimeout(async () => {
-      const start = performance.now();
-      await poll();
-      restMs = Math.max(pollMs, 4 * (performance.now() - start));
-      timer = null;
-      schedule();
-    }, restMs);
+  /** Polls until nobody is connected. */
+  async function watch() {
+    timer = null;
+    watching = clients.size > 0;
+    if (!watching) return;
+    const start = performance.now();
+    await poll();
+    const end = performance.now();
+    // Slow down while nothing happens. Also rest at least 4x as long as the poll took,
+    // so huge trees or a busy machine slow it down.
+    const calm = end - activeAt > CALM_AFTER * pollMs;
+    timer = setTimeout(watch, Math.max(calm ? CALM_REST * pollMs : pollMs, 4 * (end - start)));
+  }
+  /** Adds a page that knows the changes up to `since`. */
+  function connect(res, since) {
+    if (!(since >= oldest && since <= rev)) res.write(`data: ${JSON.stringify({ changed: null, rev })}\n\n`);
+    else if (since < rev) {
+      const changed = [...changedAt].filter(([, r]) => r > since).map(([p]) => p);
+      res.write(`data: ${JSON.stringify({ changed, rev })}\n\n`);
+    }
+    clients.add(res);
+    res.on('close', () => clients.delete(res));
+    activeAt = performance.now();
+    // The first one to look after a pause gets a fresh scan at once.
+    if (!watching) watch();
+    else if (timer && clients.size === 1) { clearTimeout(timer); watch(); }
   }
 
   // ---- package.json scripts --------------------------------------------------
@@ -288,8 +316,9 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
     const p = url.searchParams.get('path');
     switch (`${req.method} ${url.pathname}`) {
       case 'GET /api/tree': {
+        const known = rev; // before waiting for git: a change meanwhile must still be reported
         const status = await gitStatus(); // null outside a git repository
-        return { root, name: path.basename(root), previewPort: port + 1, truncated, files: [...files.keys()], status };
+        return { root, name: path.basename(root), previewPort: port + 1, rev: known, truncated, files: [...files.keys()], status };
       }
       case 'GET /api/file': {
         const { st, buf } = await readRegular(p);
@@ -315,9 +344,7 @@ export async function createApp({ root, port = 4100, pollMs = 1000 }) {
       case 'GET /api/events':
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
         res.write('retry: 1000\n\n');
-        clients.add(res);
-        res.on('close', () => clients.delete(res));
-        schedule();
+        connect(res, Number(url.searchParams.get('since') ?? NaN));
         return undefined;
       default: throw new HttpError(404, 'no such api');
     }

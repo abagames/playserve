@@ -126,6 +126,27 @@ test('events and HEAD diff', async () => {
   await reader.cancel();
   ac.abort();
 });
+test('a returning page is told what changed while nobody was connected', async () => {
+  /** The first event of a new connection. */
+  const first = async (query) => {
+    const ac = new AbortController();
+    const reader = (await fetch(`${UI}/api/events${query}`, { signal: ac.signal })).body.getReader();
+    let seen = '';
+    while (!/data: .*\n\n/.test(seen)) seen += Buffer.from((await reader.read()).value).toString();
+    ac.abort();
+    return JSON.parse(/data: (.*)\n\n/.exec(seen)[1]);
+  };
+  const { rev } = (await get('/api/tree')).body;
+  await new Promise((ok) => { setTimeout(ok, 300); }); // polling has stopped
+  await write('late.js', '1');
+  await new Promise((ok) => { setTimeout(ok, 300); });
+  assert.ok(!(await get('/api/tree')).body.files.includes('late.js'), 'still scanning');
+  const found = await first(`?since=${rev}`); // by the scan that the connection starts
+  assert.deepEqual(found, { changed: ['late.js'], rev: rev + 1 });
+  assert.deepEqual(await first(`?since=${rev}`), found); // remembered for a page that comes later
+  assert.equal((await first('?since=1')).changed, null); // from before a restart: anything may have changed
+  await fs.rm(path.join(dir, 'late.js'));
+});
 test('search finds text in ignored files', async () => {
   const { body } = await get('/api/search?q=V2');
   assert.deepEqual(body.hits, [{ path: 'tmp/proto.js', line: 1, text: 'v2' }]);
